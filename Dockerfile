@@ -22,4 +22,10 @@ RUN case "${HEALTH_STATUS}" in 200|503) ;; *) exit 64 ;; esac \
 USER nginx
 EXPOSE 8080
 
-CMD ["nginx", "-g", "daemon off;"]
+# DEGRADE_AFTER_SECONDS (plaintext RuntimeConfig.environment, not baked into
+# the image) is optional and unset by default -- when set, a background timer
+# touches /tmp/degraded after that many seconds, flipping /healthz from
+# HEALTH_STATUS to 503. Lets a release start healthy, register real ALB
+# targets, then degrade mid-flight, for testing rollback paths that need a
+# target to go unhealthy rather than never register at all.
+CMD ["/bin/sh", "-c", "if [ -n \"$DEGRADE_AFTER_SECONDS\" ]; then (sleep \"$DEGRADE_AFTER_SECONDS\" && touch /tmp/degraded) & fi; exec nginx -g 'daemon off;'"]
