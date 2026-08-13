@@ -22,10 +22,24 @@ RUN case "${HEALTH_STATUS}" in 200|503) ;; *) exit 64 ;; esac \
 USER nginx
 EXPOSE 8080
 
-# DEGRADE_AFTER_SECONDS (plaintext RuntimeConfig.environment, not baked into
-# the image) is optional and unset by default -- when set, a background timer
-# touches /tmp/degraded after that many seconds, flipping /healthz from
-# HEALTH_STATUS to 503. Lets a release start healthy, register real ALB
-# targets, then degrade mid-flight, for testing rollback paths that need a
-# target to go unhealthy rather than never register at all.
-CMD ["/bin/sh", "-c", "if [ -n \"$DEGRADE_AFTER_SECONDS\" ]; then (sleep \"$DEGRADE_AFTER_SECONDS\" && touch /tmp/degraded) & fi; exec nginx -g 'daemon off;'"]
+# DEGRADE_AFTER_SECONDS / DEGRADE_AT_EPOCH (plaintext RuntimeConfig.environment,
+# not baked into the image) are optional and unset by default -- when set, a
+# background timer touches /tmp/degraded, flipping /healthz from HEALTH_STATUS
+# to 503. Lets a release start healthy, register real ALB targets, then
+# degrade mid-flight, for testing rollback paths that need a target to go
+# unhealthy rather than never register at all.
+#
+# DEGRADE_AFTER_SECONDS is relative to *this container's* start -- confirmed
+# live 2026-08-13 that this lets a Protected-profile bake dodge its own
+# rollback alarm: when ECS replaces an unhealthy task, the replacement is a
+# fresh container whose relative timer restarts from zero, so it is healthy
+# again for the same window before degrading again. That heal-degrade-replace
+# cycle can run faster than the alarm's evaluation window (2 consecutive
+# 60s periods > 0), so CloudWatch's UnHealthyHostCount alternates 0/2/0/2 and
+# never alarms even though the release never actually recovers.
+#
+# DEGRADE_AT_EPOCH is an absolute Unix timestamp instead -- every task,
+# including ones ECS spawns as replacements *after* the epoch has passed, is
+# already past it and touches the marker (near-)immediately, so the escape
+# above isn't available. Takes precedence if both are set.
+CMD ["/bin/sh", "-c", "if [ -n \"$DEGRADE_AT_EPOCH\" ]; then d=$(( DEGRADE_AT_EPOCH - $(date +%s) )); if [ \"$d\" -lt 0 ]; then d=0; fi; (sleep \"$d\" && touch /tmp/degraded) & elif [ -n \"$DEGRADE_AFTER_SECONDS\" ]; then (sleep \"$DEGRADE_AFTER_SECONDS\" && touch /tmp/degraded) & fi; exec nginx -g 'daemon off;'"]
